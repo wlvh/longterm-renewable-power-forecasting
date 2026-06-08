@@ -1,109 +1,155 @@
-# Longterm Renewable Power Forecasting
+# Medium-to-Long-Term Wind Power Forecasting
 
-创建时间：2026-06-08 12:11:41 UTC
+Created at: 2026-06-08 12:11:41 UTC
 
-这个仓库保存了一个中长期新能源功率预测流程的三个核心脚本。它更适合作为代码阅读材料，而不是开箱即跑的 Python 包：主流程依赖内部数据平台、数据库配置、天气特征配置 Excel、共享文件目录和若干私有模块。
+This repository contains a medium-to-long-term wind power forecasting model that I developed previously. There are quite a few Chinese comments in the code, so AI can be used to help read and understand it. But the more important thing is to understand the modeling logic behind it.
 
-## 先读什么
+This is not a polished open-source package or a plug-and-play training pipeline. It is best read as a real forecasting-system code sample. The main workflow depends on internal data modules, weather feature configuration files, database configuration names, shared directories, and production data conventions that are not included in this public repository.
 
-不要从最长文件的第一行开始硬读。这个项目的正确入口在 `longerm_rolling_Lyuhong_0520model.py` 的 `if __name__ == "__main__"`，因为那里定义了外部读者最关心的事实：
+## Core Idea
 
-- `mode`：`train`、`backtest`、`predict` 三种运行意图。
-- `query_datetime`：本次训练或预测的基准时间。
-- `region`：省份维度。
-- `d_n`：模型如何重视不同远期天数。
-- `pred_n_end`：预测 horizon 的结束天数，例如 D-10 或 D-15。
+The model does not simply use Optuna to iterate over LightGBM parameters. Instead, it treats Optuna as a broader search engine for time-series modeling strategies.
 
-读懂这些参数之后，再回到类和函数。否则会把很多日期切分、缓存清理、共享目录复制和预测结果调整误读成杂乱实现。
+The search space includes LightGBM parameters such as:
 
-## 三个文件各自负责什么
+- tree depth
+- learning rate
+- number of leaves
+- regularization
+- boosting type
+- loss function
+
+It also includes the feature engineering strategy itself:
+
+- whether to use cubic features
+- rolling mean and standard deviation windows for wind-speed features
+- 1-day, 7-day, and 28-day periodic statistics
+- raw wind-speed lags
+- rolling-feature lags
+- lag windows for historical power mean and standard deviation
+- training window length
+
+The core of this model is not any single parameter. The important design choice is that "how to construct features, how much historical data to look back on, and how complex the model should be" are placed into one unified search space.
+
+The strategy is then evaluated through rolling training and validation across multiple historical time cutoffs. This is much closer to a real forecasting scenario than random splitting, and it helps reduce two common risks in time-series forecasting: data leakage and overfitting.
+
+## How to Read This Repository
+
+Do not start by reading the longest file from top to bottom. Start from the runtime intent, then trace the data and modeling decisions.
+
+Recommended reading order:
+
+1. Read the command-line entry point in `longerm_rolling_Lyuhong_0520model.py`.
+
+   The `if __name__ == "__main__"` block defines the external task: `mode`, `query_datetime`, `region`, `d_n`, and `pred_n_end`. These values explain what the run is trying to do before you inspect any model code.
+
+2. Read `LongtermXGBDataloader.get_data()` and `LongtermXGBDataloader.prepare_all_data()`.
+
+   These functions show how weather data, power data, weather configuration, and forecast horizon are merged into a training dataframe. Track four columns carefully: `forecast_date`, `info_date`, `d_n`, and `hour`.
+
+3. Read `LongtermXGBDataloader.prepare_data()`.
+
+   This is where the code decides which rows are visible at a given historical cutoff. Treat this as forecasting logic, not as ordinary dataframe filtering. It is one of the main data-leakage defense points.
+
+4. Read `LongtermAlgorithm.objective()`.
+
+   This is the most important function in the repository. It defines the Optuna search space for both LightGBM and feature engineering. If you only read one modeling function, read this one.
+
+5. Read `timeseries_feature_engineering.py`.
+
+   Focus on how time-based, rolling, lag, and historical power features are generated. The valuable part is not one specific feature. The valuable part is how feature construction becomes tunable.
+
+6. Read `LongtermAlgorithm.fit_train()`.
+
+   This function builds rolling training and testing windows across multiple historical time cutoffs. It explains why the validation strategy is closer to deployment than a random train/test split.
+
+7. Read `LongtermAlgorithm.predict()`.
+
+   This function loads historical Optuna studies, reconstructs the feature strategy from best parameters, retrains models, generates predictions, and writes output files.
+
+8. Read `for_optuna.py`.
+
+   This helper file manages Optuna studies, including historical study lookup, cold-start behavior, and trial seeding from previous best parameters.
+
+## File Map
 
 `longerm_rolling_Lyuhong_0520model.py`
 
-主编排脚本。它负责从命令行参数出发，获取功率和天气数据，构造训练集，调 Optuna，训练 LightGBM，预测未来多天功率，并把结果写入本地目录或共享目录。文件名里的 `longerm` 保留原始拼写。
+The main orchestration script. It parses runtime parameters, loads data, prepares features, tunes Optuna, trains LightGBM, predicts future power, adjusts outputs, and writes artifacts. The filename keeps its original spelling.
 
 `timeseries_feature_engineering.py`
 
-时间序列特征工程工具箱。重点看时间立方特征、连续性检查、滚动统计、滞后特征、过去功率特征，以及根据 Optuna 最优参数重放特征工程的逻辑。
+The feature engineering toolbox. It contains time features, continuity checks, rolling statistics, lag features, historical power features, and utilities for reconstructing features from Optuna best parameters.
 
 `for_optuna.py`
 
-Optuna study 管理辅助脚本。它处理 study 创建、旧 study 回溯、无完整 trial 时重建、从历史 best trial 继承参数等问题。
+The Optuna study helper. It handles study creation, old-study lookup, incomplete-study reset, and warm-starting a new study from historical best and latest trial parameters.
 
-## 推荐阅读路线
-
-1. 先读主入口：`longerm_rolling_Lyuhong_0520model.py` 的 `if __name__ == "__main__"`。
-
-   目标不是看语法，而是回答：一个运行任务从哪些参数开始？哪些参数是固定业务假设？哪些目录和文件会被写出？
-
-2. 再读数据入口：`LongtermXGBDataloader.get_data()` 和 `LongtermXGBDataloader.prepare_all_data()`。
-
-   这里能看到数据如何从功率、天气、天气配置和预测 horizon 合并成训练样本。重点追踪四列：`forecast_date`、`info_date`、`d_n`、`hour`。
-
-3. 接着读数据泄漏防线：`LongtermXGBDataloader.prepare_data()` 和主入口里针对 `forecast_target` 的日期截断。
-
-   这部分是业务规则，不是清洗细节。它决定模型在某个预测日真正能看到哪些功率数据，哪些 `y` 必须置空，哪些未来信息不能进入训练集。
-
-4. 然后读调参：`LongtermAlgorithm.tuning()`、`LongtermAlgorithm.objective()`、`LongtermAlgorithm.fit_train()`。
-
-   `objective()` 不只是 LightGBM 参数搜索。它同时搜索特征工程策略：是否保留立方特征、不同周期 rolling window、lag 深度、过去功率均值和标准差等。
-
-5. 再读预测：`LongtermAlgorithm.predict()`。
-
-   重点看它如何找到历史 study、如何用 best params 重放特征工程、为什么会训练多个模型版本，以及结果如何经过 `adjust_predicition()` 后落盘。
-
-6. 最后读 `timeseries_feature_engineering.py` 和 `for_optuna.py`。
-
-   到这一步再读工具函数，才知道每个函数服务的是调参、训练、预测还是可观测性。
-
-## 主流程心智模型
+## Mental Model
 
 ```text
-CLI 参数
-  -> 计算任务语义：省份、预测目标、预测类型、d_n、horizon、模式
-  -> 获取功率数据和天气数据
-  -> 合并为 train_df
-  -> 时间特征、节气特征、立方特征
-  -> 连续性检查和日期泄漏检查
-  -> Optuna 搜索特征工程参数和 LightGBM 参数
-  -> 根据历史 best params 重放特征工程
-  -> 训练预测模型
-  -> 调整预测结果
-  -> 写出本地文件并复制到共享目录
+CLI parameters
+  -> define forecasting task: region, target, horizon, d_n, mode
+  -> load weather data and power data
+  -> merge into train_df
+  -> add time, seasonal, cubic, rolling, lag, and historical power features
+  -> check time continuity and data visibility
+  -> use Optuna to search model parameters and feature strategy together
+  -> evaluate by rolling historical cutoffs
+  -> load best strategy for prediction
+  -> retrain on available data
+  -> predict future power
+  -> adjust and write output files
 ```
 
-## 最容易误读的地方
+## Important Concepts
 
-- `d_n` 不是普通过滤条件。它影响验证权重、训练阶段是否设置特定 `d_n` 验证集，以及最后模型更偏向哪段 horizon。
-- `forecast_date` 和 `info_date` 不能混用。前者是预测发起日或样本归属日，后者是实际功率或天气对应日期。
-- `forecast_target == 1` 与 `forecast_target == 2` 的数据可见性不同。日前功率和实际功率的截断边界不一样。
-- 主脚本内保留了若干特征工程函数副本。调参阶段主要通过 `tfe.*` 调用 `timeseries_feature_engineering.py`；预测阶段的 `add_features_from_bestParams()` 也会再调用 `tfe.*` 重放最优特征策略。
-- `for_optuna.py` 里的历史 study 回溯是冷启动策略。没有可用历史 study 时会创建新 study；有历史 best trial 时会把参数 enqueue 到新 study。
-- 代码会写出大量 CSV、SQLite study、日志、模型文件和共享目录副本。这些副作用是运行协议的一部分，不是纯函数式库。
+`d_n`
 
-## 运行边界
+This is not just a filter. It controls how the model emphasizes different forecast horizons. Integer `d_n`, `mean`, `overlap`, and `overlap_10` represent different weighting and validation choices.
 
-这个仓库缺少以下内部依赖，所以不能在公开环境直接运行完整主流程：
+`forecast_date` vs `info_date`
+
+These two columns must not be confused. `forecast_date` is the forecast task date or sample grouping date. `info_date` is the date associated with weather or actual power observations.
+
+`forecast_target`
+
+The code handles day-ahead power and actual power differently. Their data availability boundaries are different, so their leakage controls are also different.
+
+Optuna as strategy search
+
+The key idea is not "Optuna finds a better LightGBM." The key idea is "Optuna searches the full forecasting strategy": model complexity, feature construction, lag depth, rolling windows, and historical training length.
+
+Rolling validation
+
+The model is evaluated over multiple historical cutoffs. This is closer to production forecasting, where future observations are not available when the forecast is made.
+
+## Runtime Boundary
+
+The public repository does not include the internal runtime needed to execute the full workflow. Missing dependencies include:
 
 - `auto_data`
 - `database`
 - `lmd_model`
 - `calculation_24_jq`
-- 内部 `BASE_DIR`、共享目录和 Excel 天气配置文件
-- 内部 MySQL 配置名，例如 `mysql_research_test`、`mysql_research_rw`、`mysql_research_backup`
+- internal `BASE_DIR` conventions
+- weather configuration Excel files
+- internal MySQL configuration names such as `mysql_research_test`, `mysql_research_rw`, and `mysql_research_backup`
+- internal shared output directories
 
-公开依赖见 `requirements.txt`。这些依赖只能覆盖 pandas、Optuna、LightGBM、statsmodels 等通用库，不能替代内部数据平台。
+The public dependencies listed in `requirements.txt` cover only the general Python packages such as pandas, Optuna, LightGBM, scikit-learn, and statsmodels.
 
-## 给读者的检查问题
+## Questions Worth Asking While Reading
 
-- 如果今天预测未来 10 天，训练集最新可见的 `info_date` 应该是哪一天？
-- `forecast_target == 1` 和 `forecast_target == 2` 分别允许看到哪些未来或当天数据？
-- Optuna 搜索的是单纯模型参数，还是模型参数加特征工程策略？
-- 当旧 study 存在但没有 COMPLETE trial 时，代码选择继续、重建还是失败？
-- `d_n == "overlap"`、`d_n == "overlap_10"`、`d_n == "mean"` 和整数 `d_n` 的训练含义分别是什么？
-- 哪些 CSV 是调试中间产物，哪些是最终预测产物？
-- 如果新增省份，必须补哪些数据配置、目录约定和数据库查询逻辑？
+- What information is truly available at each `query_datetime`?
+- How does the code prevent future power data from leaking into training?
+- Which parts of the Optuna search space are model parameters, and which parts are feature-engineering parameters?
+- How are 1-day, 7-day, and 28-day periodic patterns represented?
+- How does `d_n` change the model's objective and validation behavior?
+- Why is rolling validation more appropriate here than random splitting?
+- Which generated CSV files are debugging artifacts, and which ones are final prediction outputs?
+- If a new region is added, which data configuration, feature, and output assumptions must change?
 
-## 发布说明
+## Main Takeaway
 
-本仓库保留原始脚本形态，只新增阅读说明、公开依赖清单和忽略规则。没有在发布时重构代码逻辑。
+The most valuable takeaway is the pipeline idea: Optuna is not only used to tune the model, but to tune the entire forecasting strategy.
