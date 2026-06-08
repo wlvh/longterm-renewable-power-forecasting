@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*.log
+*.csv
+*.xlsx
+*.xls
+*.db
+*.sqlite
+*.sqlite3
+*.bin
+.DS_Store
+.venv/
+venv/
+dist/
+build/
+*.egg-info/

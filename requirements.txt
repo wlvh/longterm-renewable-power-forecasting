@@ -1,0 +1,7 @@
+pandas
+numpy
+optuna
+lightgbm
+scikit-learn
+statsmodels
+openpyxl
